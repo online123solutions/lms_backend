@@ -19,7 +19,7 @@ from django.shortcuts import get_object_or_404
 from drf_yasg.utils import swagger_auto_schema # type: ignore
 from rest_framework.generics import ListAPIView
 from django.utils.timezone import now
-from quiz.models import Result, Quiz
+from quiz.models import Result, Quiz, in_department
 from quiz.serializers import QuizSerializer
 from rest_framework.exceptions import NotFound,PermissionDenied
 from rest_framework.parsers import MultiPartParser, FormParser
@@ -244,7 +244,7 @@ class TraineeDashboardView(APIView):
 
             subjects_data = SubjectSerializer(subjects, many=True).data
 
-            quizzes = Quiz.objects.filter(department=trainee_obj.department, start_date__lte=now(), end_date__gte=now())
+            quizzes = Quiz.objects.filter(in_department(trainee_obj.department), start_date__lte=now(), end_date__gte=now())
             quiz_serializer = QuizSerializer(quizzes, many=True, context={"request": request})
 
             login_count= UserLoginActivity.objects.filter(login_username=user).count()
@@ -257,7 +257,7 @@ class TraineeDashboardView(APIView):
             final_exam_reports = self.get_trainee_reports(trainee_obj, "final_exam")
 
             active_homework= Quiz.objects.filter(
-                department=trainee_obj.department,
+                in_department(trainee_obj.department),
                 start_date__lte=now(),
                 end_date__gte=now(),
             )
@@ -291,7 +291,7 @@ class TraineeDashboardView(APIView):
             active_quizzes_qs = (
                 Quiz.objects
                 .filter(
-                    department=trainee_obj.department,
+                    in_department(trainee_obj.department),
                     start_date__lte=now(),
                     end_date__gte=now(),
                 )
@@ -359,7 +359,7 @@ class AvailableQuizListAPIView(ListAPIView):
         attempted_quiz_ids = Result.objects.filter(user=user).values_list("quiz_id", flat=True)
 
         quizzes = Quiz.objects.filter(
-            department=trainee.department,
+            in_department(trainee.department),
             start_date__lte=now(),
             end_date__gte=now()
         ).exclude(id__in=attempted_quiz_ids)
@@ -812,8 +812,9 @@ class TraineeFeedbackCreateView(generics.CreateAPIView):
         data = serializer.data
         
         # Manually add trainers list since SerializerMethodField might not work without instance
+        # Anyone with a trainer profile counts as a trainer, whatever their role (e.g. admins who also train)
         trainers = CustomUser.objects.filter(
-            role='trainer',
+            trainer_profile__isnull=False,
             is_active=True
         ).select_related('trainer_profile').order_by('username')
 
@@ -842,7 +843,7 @@ class TraineeFeedbackCreateView(generics.CreateAPIView):
 
     def perform_create(self, serializer):
         trainer_id = serializer.validated_data.get('trainer_id')
-        trainer = get_object_or_404(CustomUser, id=trainer_id, role='trainer')
+        trainer = get_object_or_404(CustomUser, id=trainer_id, trainer_profile__isnull=False, is_active=True)
         serializer.save(trainee=self.request.user, trainer=trainer)
 
 

@@ -1206,7 +1206,7 @@ class TraineeFeedbackSerializer(serializers.ModelSerializer):
         """Get all active trainers for dropdown selection (works with or without instance)"""
         # This method works even when obj is None (during form rendering)
         trainers = CustomUser.objects.filter(
-            role='trainer',
+            trainer_profile__isnull=False,
             is_active=True
         ).select_related('trainer_profile').order_by('username')
 
@@ -1235,7 +1235,7 @@ class TraineeFeedbackSerializer(serializers.ModelSerializer):
     def validate_trainer_id(self, value):
         """Validate that the trainer_id belongs to a trainer"""
         try:
-            trainer = CustomUser.objects.get(id=value, role='trainer')
+            trainer = CustomUser.objects.get(id=value, trainer_profile__isnull=False, is_active=True)
             return value
         except CustomUser.DoesNotExist:
             raise serializers.ValidationError("Invalid trainer ID. The user must be a trainer.")

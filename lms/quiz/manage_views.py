@@ -16,7 +16,7 @@ from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.response import Response
 
-from .models import Answer, Department, Question, Quiz
+from .models import Answer, Department, Question, Quiz, in_department
 
 
 class IsQuizAdmin(BasePermission):
@@ -38,11 +38,19 @@ class QuizManageSerializer(serializers.ModelSerializer):
     class Meta:
         model = Quiz
         fields = [
-            "id", "quiz_name", "topic", "department", "quiz_type", "no_of_questions", "time",
+            "id", "quiz_name", "topic", "department", "departments", "quiz_type", "no_of_questions", "time",
             "passing_score_percentage", "date", "start_date", "end_date",
             "question_count", "attempts_count",
         ]
-        read_only_fields = ["no_of_questions", "date"]
+        read_only_fields = ["no_of_questions", "date", "department"]
+
+    def validate_departments(self, value):
+        valid = {v for v, _ in Department}
+        if not isinstance(value, list) or not value:
+            raise serializers.ValidationError("Choose at least one department.")
+        if any(d not in valid for d in value):
+            raise serializers.ValidationError("Unknown department.")
+        return list(dict.fromkeys(value))  # drop duplicates, keep order
 
     def validate(self, attrs):
         start = attrs.get("start_date", getattr(self.instance, "start_date", None))
@@ -72,7 +80,7 @@ class QuizManageViewSet(viewsets.ModelViewSet):
         ).order_by("-id")
         p = self.request.query_params
         if p.get("department"):
-            qs = qs.filter(department=p["department"])
+            qs = qs.filter(in_department(p["department"]))
         if p.get("quiz_type"):
             qs = qs.filter(quiz_type=p["quiz_type"])
         if p.get("search"):

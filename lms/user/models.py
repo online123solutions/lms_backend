@@ -489,28 +489,28 @@ class AssessmentReport(models.Model):
 
     def update_report(self):
         """
-        Recompute totals and averages for the configured audience in the quiz's department.
+        Recompute totals and averages for the configured audience in the quiz's departments.
         """
         from quiz.models import Result  # your Result model
 
         # total population by audience (same department as the quiz)
         if self.audience == 'trainee':
             population_qs = TraineeProfile.objects.filter(
-                department=self.quiz.department, user__is_active=True
+                department__in=self.quiz.departments, user__is_active=True
             )
             # results joined via the user who has a trainee_profile in that dept
             results_qs = Result.objects.filter(
                 quiz=self.quiz,
-                user__trainee_profile__department=self.quiz.department,
+                user__trainee_profile__department__in=self.quiz.departments,
                 user__is_active=True
             )
         else:  # employee
             population_qs = EmployeeProfile.objects.filter(
-                department=self.quiz.department, user__is_active=True
+                department__in=self.quiz.departments, user__is_active=True
             )
             results_qs = Result.objects.filter(
                 quiz=self.quiz,
-                user__employee_profile__department=self.quiz.department,
+                user__employee_profile__department__in=self.quiz.departments,
                 user__is_active=True
             )
 
@@ -731,7 +731,7 @@ class TrainerLessonProgress(models.Model):
 
 class TraineeFeedback(models.Model):
     trainee = models.ForeignKey(CustomUser, on_delete=models.CASCADE, related_name="feedbacks")
-    trainer = models.ForeignKey(CustomUser, on_delete=models.CASCADE, related_name="received_feedbacks", limit_choices_to={'role': 'trainer'}, null=True, blank=True)
+    trainer = models.ForeignKey(CustomUser, on_delete=models.CASCADE, related_name="received_feedbacks", limit_choices_to={'trainer_profile__isnull': False}, null=True, blank=True)
     communication = models.PositiveSmallIntegerField(default=0)
     subject_knowledge = models.PositiveSmallIntegerField(default=0)
     mentorship = models.PositiveSmallIntegerField(default=0)

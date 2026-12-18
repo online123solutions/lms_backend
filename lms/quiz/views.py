@@ -2,7 +2,7 @@ from django.shortcuts import render
 from rest_framework.generics import ListAPIView,RetrieveAPIView
 from rest_framework.permissions import IsAuthenticated
 from .serializers import QuizSerializer
-from .models import Quiz,Question,Answer,Result,ResultAnswer,normalize_answer
+from .models import Quiz,Question,Answer,Result,ResultAnswer,normalize_answer,in_department
 from user.models import TraineeProfile,EmployeeProfile
 from rest_framework.views import APIView
 from rest_framework.response import Response
@@ -29,7 +29,7 @@ class QuizListAPIView(ListAPIView):
         ordering   = (self.request.query_params.get("ordering") or "-id").strip()
 
         if department:
-            qs = qs.filter(department=department)
+            qs = qs.filter(in_department(department))
 
         if quiz_type:
             qs = qs.filter(quiz_type=quiz_type)

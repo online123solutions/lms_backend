@@ -41,7 +41,9 @@ class Quiz(models.Model):
     department=models.CharField(
         max_length=50,
         choices=Department,
-        default='IT')
+        default='IT',
+        help_text="primary department (first of departments)")
+    departments = models.JSONField(default=list, blank=True, help_text="all departments whose learners see the quiz")
     no_of_questions=models.IntegerField()
     time=models.IntegerField(help_text="duration of the quiz in minutes")
     passing_score_percentage=models.IntegerField(help_text="required score to pass in %")
@@ -63,8 +65,19 @@ class Quiz(models.Model):
         # Explicit order: PostgreSQL returns rows in no guaranteed order otherwise
         return self.question_set.order_by('question_number', 'id')
     
+    def save(self, *args, **kwargs):
+        if not self.departments:
+            self.departments = [self.department]
+        self.department = self.departments[0]
+        super().save(*args, **kwargs)
+
     class Meta:
         verbose_name_plural='Quizzes'
+
+def in_department(department, prefix=""):
+    """Q filter for quizzes visible to a department (departments is a JSON list)."""
+    return models.Q(**{f"{prefix}departments__icontains": f'"{department}"'})
+
 
 class Question(models.Model):
     question_number=models.IntegerField()

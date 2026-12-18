@@ -15,7 +15,7 @@ from django.shortcuts import get_object_or_404
 from drf_yasg.utils import swagger_auto_schema # type: ignore
 from rest_framework.generics import ListAPIView
 from django.utils.timezone import now
-from quiz.models import Result, Quiz,Answer,ResultAnswer
+from quiz.models import Result, Quiz,Answer,ResultAnswer, in_department
 from quiz.serializers import QuizSerializer
 from rest_framework.exceptions import NotFound
 from rest_framework.parsers import MultiPartParser, FormParser
@@ -178,7 +178,7 @@ class EmployeeDashboardView(APIView):
 
             # Active quizzes
             quizzes = Quiz.objects.filter(
-                department=department,
+                in_department(department),
                 start_date__lte=timezone.now(),
                 end_date__gte=timezone.now()
             )
@@ -199,7 +199,7 @@ class EmployeeDashboardView(APIView):
             # Active homework
             active_homework = QuizSerializer(
                 Quiz.objects.filter(
-                    department=department,
+                    in_department(department),
                     start_date__lte=timezone.now(),
                     end_date__gte=timezone.now()
                 ),
@@ -212,7 +212,7 @@ class EmployeeDashboardView(APIView):
             active_quizzes_qs = (
                 Quiz.objects
                 .filter(
-                    department=department,
+                    in_department(department),
                     start_date__lte=timezone.now(),
                     end_date__gte=timezone.now()
                 )
@@ -268,7 +268,7 @@ class EmployeeAvailableQuizListAPIView(ListAPIView):
         attempted_quiz_ids = Result.objects.filter(user=user).values_list("quiz_id", flat=True)
 
         quizzes = Quiz.objects.filter(
-            department=employee.department,
+            in_department(employee.department),
             start_date__lte=now(),
             end_date__gte=now()
         ).exclude(id__in=attempted_quiz_ids)
