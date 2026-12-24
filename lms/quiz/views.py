@@ -2,7 +2,7 @@ from django.shortcuts import render
 from rest_framework.generics import ListAPIView,RetrieveAPIView
 from rest_framework.permissions import IsAuthenticated
 from .serializers import QuizSerializer
-from .models import Quiz,Question,Answer,Result,ResultAnswer,normalize_answer,in_department
+from .models import Quiz,Question,Answer,Result,ResultAnswer,normalize_answer,in_department,with_questions
 from user.models import TraineeProfile,EmployeeProfile
 from rest_framework.views import APIView
 from rest_framework.response import Response
@@ -44,12 +44,12 @@ class QuizListAPIView(ListAPIView):
         if ordering not in {"id", "-id", "quiz_name", "-quiz_name"}:
             ordering = "-id"
 
-        return qs.order_by(ordering)
+        return with_questions(qs.order_by(ordering))
 
 
 class QuizDetailAPIView(RetrieveAPIView):
     permission_classes = [IsAuthenticated]
-    queryset = Quiz.objects.all()
+    queryset = with_questions(Quiz.objects.all())
     serializer_class = QuizSerializer
     lookup_field = 'pk'
     

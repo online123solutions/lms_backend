@@ -15,7 +15,7 @@ from django.shortcuts import get_object_or_404
 from drf_yasg.utils import swagger_auto_schema # type: ignore
 from rest_framework.generics import ListAPIView
 from django.utils.timezone import now
-from quiz.models import Result, Quiz,Answer,ResultAnswer, in_department
+from quiz.models import Result, Quiz,Answer,ResultAnswer, in_department, with_questions
 from quiz.serializers import QuizSerializer
 from rest_framework.exceptions import NotFound
 from rest_framework.parsers import MultiPartParser, FormParser
@@ -182,7 +182,7 @@ class EmployeeDashboardView(APIView):
                 start_date__lte=timezone.now(),
                 end_date__gte=timezone.now()
             )
-            quiz_serializer = QuizSerializer(quizzes, many=True, context={"request": request})
+            quiz_serializer = QuizSerializer(with_questions(quizzes), many=True, context={"request": request})
 
             # Login count
             login_count = UserLoginActivity.objects.filter(login_username=user).count()
@@ -194,15 +194,15 @@ class EmployeeDashboardView(APIView):
             daily_quiz_reports = self.get_employee_reports(employee_obj, "daily-quiz")
             weekly_quiz_reports = self.get_employee_reports(employee_obj, "weekly-quiz")
             monthly_quiz_reports = self.get_employee_reports(employee_obj, "monthly-quiz")
-            final_exam_reports = self.get_employee_reports(employee_obj, "final_exam")
+            final_exam_reports = self.get_employee_reports(employee_obj, "final-exam")
 
             # Active homework
             active_homework = QuizSerializer(
-                Quiz.objects.filter(
+                with_questions(Quiz.objects.filter(
                     in_department(department),
                     start_date__lte=timezone.now(),
                     end_date__gte=timezone.now()
-                ),
+                )),
                 many=True,
                 context={"request": request}
             ).data

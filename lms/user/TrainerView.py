@@ -31,8 +31,9 @@ from django.db import transaction
 from datetime import date
 from django.db.models import Q, Count,Case, When, Value, CharField, F
 from rest_framework.pagination import PageNumberPagination
+from .pagination import OptInPageNumberPagination
 from django.core.exceptions import FieldDoesNotExist
-from quiz.models import Quiz
+from quiz.models import Quiz, in_department
 from .utils import get_active_users,get_trainer_profile
 from .views import BaseSLListView,BaseSOPListView
 from django.db.models import Q, Count, OuterRef, Subquery, DateTimeField, Exists
@@ -525,14 +526,14 @@ class RecentActivityView(APIView):
         # Cache key
         cache_key = f"recent_activity_{trainer_obj.pk}"
 
-        trainee_usernames = TraineeProfile.objects.all().values_list("user__username", flat=True)
-        employee_usernames = EmployeeProfile.objects.all().values_list("user__username", flat=True)
+        # Only learners in the trainer's branches (assigned, else own department)
+        departments = get_trainer_allowed_departments(trainer_obj)
+        trainee_usernames = TraineeProfile.objects.filter(department__in=departments).values_list("user__username", flat=True)
+        employee_usernames = EmployeeProfile.objects.filter(department__in=departments).values_list("user__username", flat=True)
         usernames = list(set(list(trainee_usernames) + list(employee_usernames)))
-
-            # Get unique departments
-        employee_depts = EmployeeProfile.objects.values_list("department", flat=True)
-        trainee_depts = TraineeProfile.objects.values_list("department", flat=True)
-        departments = list(set(list(employee_depts) + list(trainee_depts)))
+        quiz_q = Q(pk__in=[])
+        for d in departments:
+            quiz_q |= in_department(d, prefix="quiz__")
 
             # Recent logins (last 5)
         recent_logins = UserLoginActivity.objects.filter(
@@ -548,7 +549,7 @@ class RecentActivityView(APIView):
             # Recent assessment submissions (last 5)
         recent_assessments = AssessmentReport.objects.filter(
             Q(audience='trainee') | Q(audience='employee'),
-            quiz__department__in=departments
+            quiz_q
         ).annotate(
             truncated_submission_date=TruncDate("last_updated"),
             username=Case(
@@ -576,8 +577,41 @@ class TrainerQueryListAPIView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
-        # Only trainers can see all queries
-        queries = Query.objects.all()  # Get all queries for trainers
+        queries = (Query.objects
+                   .select_related('raised_by', 'assigned_trainer')
+                   .prefetch_related('responses__responder')
+                   .order_by('-created_at', '-id'))
+        # Trainers see queries from their branches plus any assigned to them; staff see all
+        trainer_profile = TrainerProfile.objects.filter(user=request.user).first()
+        if trainer_profile:
+            depts = get_trainer_allowed_departments(trainer_profile)
+            queries = queries.filter(Q(department__in=depts) | Q(assigned_trainer=request.user))
+        elif not request.user.is_staff:
+            return Response({"error": "Only trainers can view queries."}, status=status.HTTP_403_FORBIDDEN)
+
+        p = request.query_params
+        search = (p.get('search') or '').strip()
+        if search:
+            queries = queries.filter(
+                Q(question__icontains=search) | Q(raised_by__username__icontains=search) |
+                Q(category__icontains=search) | Q(department__icontains=search)
+            )
+        if p.get('department'):
+            queries = queries.filter(department=p['department'])
+        if p.get('category'):
+            queries = queries.filter(category=p['category'])
+        assigned = p.get('assigned')
+        if assigned == 'unassigned':
+            queries = queries.filter(assigned_trainer__isnull=True)
+        elif assigned == 'mine':
+            queries = queries.filter(assigned_trainer=request.user)
+        elif assigned == 'others':
+            queries = queries.filter(assigned_trainer__isnull=False).exclude(assigned_trainer=request.user)
+
+        paginator = OptInPageNumberPagination()
+        page = paginator.paginate_queryset(queries, request, view=self)
+        if page is not None:
+            return paginator.get_paginated_response(QuerySerializer(page, many=True).data)
         serializer = QuerySerializer(queries, many=True)
         return Response(serializer.data, status=status.HTTP_200_OK)
 
@@ -775,9 +809,11 @@ class TrainerNotifyView(APIView):
 
         # Get trainer dept (fallback)
         trainer_dept = None
+        trainer_branches = None  # None = no trainer profile (staff): all trainees
         try:
-            tp = TrainerProfile.objects.only("department").get(user=request.user)
+            tp = TrainerProfile.objects.only("department", "assigned_departments").get(user=request.user)
             trainer_dept = tp.department
+            trainer_branches = get_trainer_allowed_departments(tp)
         except TrainerProfile.DoesNotExist:
             pass
 
@@ -808,7 +844,10 @@ class TrainerNotifyView(APIView):
                     role_q |= Q(role="employee")
 
             if wants_trainee:
-                role_q |= Q(role="trainee")
+                if trainer_branches is None:
+                    role_q |= Q(role="trainee")
+                else:
+                    role_q |= Q(role="trainee", trainee_profile__department__in=trainer_branches)
 
             if wants_trainer:
                 role_q |= Q(role="trainer")
@@ -885,26 +924,24 @@ class TrainingReportView(viewsets.ViewSet):
     permission_classes = [IsAuthenticated]
 
     # ---- helper to build a detailed report for trainee/employee ----
+    @staticmethod
+    def _with_report_data(users):
+        """Load profiles and lesson completions in bulk instead of a few queries per user."""
+        return users.select_related('trainee_profile__trainer', 'employee_profile').prefetch_related(
+            'trainee_profile__lesson_completions__lesson',
+            'employee_profile__lesson_completions__lesson',
+        )
+
     def _build_detailed_report(self, target_user):
         profile = None
         completions = []
 
         if target_user.role == 'trainee':
-            profile = (TraineeProfile.objects
-                    .select_related('trainer', 'user')
-                    .filter(user=target_user).first())
-            if profile:
-                completions = (TraineeLessonCompletion.objects
-                            .filter(trainee=profile)
-                            .select_related('lesson'))
+            profile = getattr(target_user, 'trainee_profile', None)
         elif target_user.role == 'employee':
-            profile = (EmployeeProfile.objects
-                    .select_related('user')
-                    .filter(user=target_user).first())
-            if profile:
-                completions = (EmployeeLessonCompletion.objects
-                            .filter(employee=profile)
-                            .select_related('lesson'))
+            profile = getattr(target_user, 'employee_profile', None)
+        if profile:
+            completions = profile.lesson_completions.all()
 
         name = getattr(profile, 'name', 'N/A') if profile else 'N/A'
         trainer_name = getattr(getattr(profile, 'trainer', None), 'name', 'N/A')
@@ -920,6 +957,7 @@ class TrainingReportView(viewsets.ViewSet):
             'trainer_name': trainer_name,
             # CRUCIAL: pass model instances, not dicts
             'completed_lessons': list(completions),
+            '_profile': profile,  # lets TrainingReportSerializer skip re-fetching it
         }
 
 
@@ -958,8 +996,23 @@ class TrainingReportView(viewsets.ViewSet):
         else:
             return Response({"error": "Unauthorized access"}, status=status.HTTP_403_FORBIDDEN)
 
+        p = request.query_params
+        visible_users = users
+        dept = (p.get('department') or '').strip()
+        if dept:
+            users = users.filter(Q(trainee_profile__department=dept) | Q(employee_profile__department=dept))
+        search = (p.get('search') or '').strip()
+        if search:
+            users = users.filter(
+                Q(username__icontains=search) |
+                Q(trainee_profile__name__icontains=search) | Q(trainee_profile__employee_id__icontains=search) |
+                Q(employee_profile__name__icontains=search) | Q(employee_profile__employee_id__icontains=search)
+            )
+        paginator = OptInPageNumberPagination()
+        page = paginator.paginate_queryset(self._with_report_data(users.order_by('id')), request, view=self)
+
         report_data = []
-        for u in users:
+        for u in (page if page is not None else self._with_report_data(users)):
             # detailed only for trainee/employee; (trainers won't appear in list anyway)
             if u.role in ('trainee', 'employee'):
                 report_data.append(self._build_detailed_report(u))
@@ -977,13 +1030,21 @@ class TrainingReportView(viewsets.ViewSet):
                 })
 
         serializer = TrainingReportSerializer(report_data, many=True)
+        if page is not None:
+            response = paginator.get_paginated_response(serializer.data)
+            # every department among the visible users, for the filter dropdown
+            response.data['departments'] = sorted({
+                d for pair in visible_users.values_list('trainee_profile__department', 'employee_profile__department')
+                for d in pair if d
+            })
+            return response
         return Response(serializer.data, status=status.HTTP_200_OK)
 
     def retrieve(self, request, pk=None):
         """Detailed report for a specific user (trainee/employee)."""
         requester = request.user
         try:
-            target_user = CustomUser.objects.get(id=pk)
+            target_user = self._with_report_data(CustomUser.objects.all()).get(id=pk)
         except CustomUser.DoesNotExist:
             return Response({"error": "User not found"}, status=status.HTTP_404_NOT_FOUND)
 

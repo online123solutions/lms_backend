@@ -1,10 +1,12 @@
 from rest_framework import serializers
 from .models import Quiz, Question, Answer,Result
 
+# Learner-facing: never include which option is correct. Scoring happens on the server
+# (QuizResultAPIView); admins edit answers through the quiz manage API instead.
 class AnswerSerializer(serializers.ModelSerializer):
     class Meta:
         model = Answer
-        fields = "__all__"
+        exclude = ["correct"]
 
 class QuestionSerializer(serializers.ModelSerializer):
     answers = AnswerSerializer(many=True, read_only=True, source='get_answers')
@@ -12,7 +14,7 @@ class QuestionSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = Question
-        fields = "__all__"
+        exclude = ["expected_answer"]  # learner-facing: hide the accepted written answer
 
 class QuizSerializer(serializers.ModelSerializer):
     id = serializers.IntegerField(read_only=True) 
