@@ -62,6 +62,8 @@ class Quiz(models.Model):
         return f"{self.quiz_name}-{self.topic}"
     
     def get_questions(self):
+        if _is_prefetched(self, 'question_set'):  # already ordered by with_questions()
+            return self.question_set.all()
         # Explicit order: PostgreSQL returns rows in no guaranteed order otherwise
         return self.question_set.order_by('question_number', 'id')
     
@@ -73,6 +75,20 @@ class Quiz(models.Model):
 
     class Meta:
         verbose_name_plural='Quizzes'
+
+def _is_prefetched(obj, name):
+    return name in getattr(obj, '_prefetched_objects_cache', {})
+
+
+def with_questions(quizzes):
+    """Load questions and their options for many quizzes in 3 queries instead of a few per question."""
+    return quizzes.prefetch_related(models.Prefetch(
+        'question_set',
+        queryset=Question.objects.order_by('question_number', 'id').prefetch_related(
+            models.Prefetch('answer_set', queryset=Answer.objects.order_by('id'))
+        ),
+    ))
+
 
 def in_department(department, prefix=""):
     """Q filter for quizzes visible to a department (departments is a JSON list)."""
@@ -95,11 +111,15 @@ class Question(models.Model):
             raise ValidationError("Enter the question text or upload a question image.")
     
     def get_answers(self):
+        if _is_prefetched(self, 'answer_set'):  # already ordered by with_questions()
+            return self.answer_set.all()
         return self.answer_set.order_by('id')
 
     @property
     def custom_answer_enabled(self):
         """Questions without options are always written-answer questions."""
+        if _is_prefetched(self, 'answer_set'):
+            return self.allow_custom_answer or not self.answer_set.all()
         return self.allow_custom_answer or not self.answer_set.exists()
 
     def matches_typed_answer(self, text):

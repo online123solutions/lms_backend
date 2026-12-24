@@ -19,7 +19,7 @@ from django.shortcuts import get_object_or_404
 from drf_yasg.utils import swagger_auto_schema # type: ignore
 from rest_framework.generics import ListAPIView
 from django.utils.timezone import now
-from quiz.models import Result, Quiz, in_department
+from quiz.models import Result, Quiz, in_department, with_questions
 from quiz.serializers import QuizSerializer
 from rest_framework.exceptions import NotFound,PermissionDenied
 from rest_framework.parsers import MultiPartParser, FormParser
@@ -245,7 +245,7 @@ class TraineeDashboardView(APIView):
             subjects_data = SubjectSerializer(subjects, many=True).data
 
             quizzes = Quiz.objects.filter(in_department(trainee_obj.department), start_date__lte=now(), end_date__gte=now())
-            quiz_serializer = QuizSerializer(quizzes, many=True, context={"request": request})
+            quiz_serializer = QuizSerializer(with_questions(quizzes), many=True, context={"request": request})
 
             login_count= UserLoginActivity.objects.filter(login_username=user).count()
             homework_reports = self.get_trainee_reports(trainee_obj, "homework")
@@ -254,14 +254,14 @@ class TraineeDashboardView(APIView):
             daily_quiz_reports = self.get_trainee_reports(trainee_obj, "daily-quiz")
             weekly_quiz_reports = self.get_trainee_reports(trainee_obj, "weekly-quiz")
             monthly_quiz_reports = self.get_trainee_reports(trainee_obj, "monthly-quiz")
-            final_exam_reports = self.get_trainee_reports(trainee_obj, "final_exam")
+            final_exam_reports = self.get_trainee_reports(trainee_obj, "final-exam")
 
             active_homework= Quiz.objects.filter(
                 in_department(trainee_obj.department),
                 start_date__lte=now(),
                 end_date__gte=now(),
             )
-            active_homework = QuizSerializer(active_homework, many=True, context={"request": request})
+            active_homework = QuizSerializer(with_questions(active_homework), many=True, context={"request": request})
 
             # Lesson completion tracking
             completions = TraineeLessonCompletion.objects.filter(

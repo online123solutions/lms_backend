@@ -17,6 +17,7 @@ from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.response import Response
 
 from .models import Answer, Department, Question, Quiz, in_department
+from user.pagination import OptInPageNumberPagination
 
 
 class IsQuizAdmin(BasePermission):
@@ -72,6 +73,7 @@ def sync_question_count(quiz):
 class QuizManageViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated, IsQuizAdmin]
     serializer_class = QuizManageSerializer
+    pagination_class = OptInPageNumberPagination
 
     def get_queryset(self):
         qs = Quiz.objects.annotate(

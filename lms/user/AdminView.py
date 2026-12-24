@@ -30,6 +30,7 @@ from django.db import transaction
 from datetime import date
 from django.db.models import Q, Count
 from rest_framework.pagination import PageNumberPagination
+from .pagination import OptInPageNumberPagination
 from django.core.exceptions import FieldDoesNotExist
 from quiz.models import Quiz
 from .utils import get_active_users
@@ -51,10 +52,14 @@ class AdminDashboardView(APIView):
         # Profile data
         profile_data = AdminSerializer(admin_obj).data
 
+        # ?summary=1 skips the full user lists (the dashboard pages only need counts;
+        # the Active Learners table loads them page by page from AdminActiveUsersView)
+        summary = request.query_params.get('summary') in ('1', 'true')
+
         # All users across all profile types
-        all_users = CustomUser.objects.all()
+        all_users = CustomUser.objects.select_related('trainee_profile', 'employee_profile')
         total_users = all_users.count()
-        users_data = ActiveUserSerializer(all_users, many=True).data
+        users_data = None if summary else ActiveUserSerializer(all_users, many=True).data
 
         # Department-wise data (aggregating departments from all profile models)
         department_data = []
@@ -99,20 +104,45 @@ class AdminDashboardView(APIView):
         )
 
         # Active users across all departments
-        active_users = CustomUser.objects.filter(is_active=True)
+        active_users = all_users.filter(is_active=True)
         active_count = active_users.count()
-        active_users_data = ActiveUserSerializer(active_users, many=True).data
 
-        return Response({
+        data = {
             "profile": profile_data,
             "total_users": total_users,
-            "users": users_data,
             "total_courses": total_courses,
             "course_status_counts": list(course_status_counts),
             "departments": department_data,
             "active_users_count": active_count,
-            "active_users": active_users_data
-        }, status=200)
+        }
+        if not summary:
+            data["users"] = users_data
+            data["active_users"] = ActiveUserSerializer(active_users, many=True).data
+        return Response(data, status=200)
+
+
+class AdminActiveUsersView(APIView):
+    """GET /custom_admin/active-users/?page=&search= : active users for the Active Learners table."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        if request.user.role != 'admin' and not request.user.is_superuser:
+            return Response({"error": "Admin access required."}, status=status.HTTP_403_FORBIDDEN)
+        users = (CustomUser.objects.filter(is_active=True)
+                 .select_related('trainee_profile', 'employee_profile')
+                 .order_by('username'))
+        search = (request.query_params.get('search') or '').strip()
+        if search:
+            users = users.filter(
+                Q(username__icontains=search) | Q(email__icontains=search) |
+                Q(first_name__icontains=search) | Q(last_name__icontains=search) |
+                Q(trainee_profile__name__icontains=search) | Q(employee_profile__name__icontains=search)
+            )
+        paginator = OptInPageNumberPagination()
+        page = paginator.paginate_queryset(users, request, view=self)
+        if page is not None:
+            return paginator.get_paginated_response(ActiveUserSerializer(page, many=True).data)
+        return Response(ActiveUserSerializer(users, many=True).data, status=200)
 
 
 class AdminCourseView(ListCreateAPIView):
@@ -819,26 +849,24 @@ class AdminTrainingReportView(viewsets.ViewSet):
     permission_classes = [IsAuthenticated]
 
     # ---- helper to build a detailed report for trainee/employee ----
+    @staticmethod
+    def _with_report_data(users):
+        """Load profiles and lesson completions in bulk instead of a few queries per user."""
+        return users.select_related('trainee_profile__trainer', 'employee_profile').prefetch_related(
+            'trainee_profile__lesson_completions__lesson',
+            'employee_profile__lesson_completions__lesson',
+        )
+
     def _build_detailed_report(self, target_user):
         profile = None
         completions = []
 
         if target_user.role == 'trainee':
-            profile = (TraineeProfile.objects
-                    .select_related('trainer', 'user')
-                    .filter(user=target_user).first())
-            if profile:
-                completions = (TraineeLessonCompletion.objects
-                            .filter(trainee=profile)
-                            .select_related('lesson'))
+            profile = getattr(target_user, 'trainee_profile', None)
         elif target_user.role == 'employee':
-            profile = (EmployeeProfile.objects
-                    .select_related('user')
-                    .filter(user=target_user).first())
-            if profile:
-                completions = (EmployeeLessonCompletion.objects
-                            .filter(employee=profile)
-                            .select_related('lesson'))
+            profile = getattr(target_user, 'employee_profile', None)
+        if profile:
+            completions = profile.lesson_completions.all()
 
         name = getattr(profile, 'name', 'N/A') if profile else 'N/A'
         trainer_name = getattr(getattr(profile, 'trainer', None), 'name', 'N/A')
@@ -854,6 +882,7 @@ class AdminTrainingReportView(viewsets.ViewSet):
             'trainer_name': trainer_name,
             # CRUCIAL: pass model instances, not dicts
             'completed_lessons': list(completions),
+            '_profile': profile,  # lets TrainingReportSerializer skip re-fetching it
         }
 
 
@@ -889,8 +918,23 @@ class AdminTrainingReportView(viewsets.ViewSet):
         else:
             return Response({"error": "Unauthorized access"}, status=status.HTTP_403_FORBIDDEN)
 
+        p = request.query_params
+        visible_users = users
+        dept = (p.get('department') or '').strip()
+        if dept:
+            users = users.filter(Q(trainee_profile__department=dept) | Q(employee_profile__department=dept))
+        search = (p.get('search') or '').strip()
+        if search:
+            users = users.filter(
+                Q(username__icontains=search) |
+                Q(trainee_profile__name__icontains=search) | Q(trainee_profile__employee_id__icontains=search) |
+                Q(employee_profile__name__icontains=search) | Q(employee_profile__employee_id__icontains=search)
+            )
+        paginator = OptInPageNumberPagination()
+        page = paginator.paginate_queryset(self._with_report_data(users.order_by('id')), request, view=self)
+
         report_data = []
-        for u in users:
+        for u in (page if page is not None else self._with_report_data(users)):
             # detailed only for trainee/employee; (trainers won't appear in list anyway)
             if u.role in ('trainee', 'employee'):
                 report_data.append(self._build_detailed_report(u))
@@ -908,13 +952,21 @@ class AdminTrainingReportView(viewsets.ViewSet):
                 })
 
         serializer = TrainingReportSerializer(report_data, many=True)
+        if page is not None:
+            response = paginator.get_paginated_response(serializer.data)
+            # every department among the visible users, for the filter dropdown
+            response.data['departments'] = sorted({
+                d for pair in visible_users.values_list('trainee_profile__department', 'employee_profile__department')
+                for d in pair if d
+            })
+            return response
         return Response(serializer.data, status=status.HTTP_200_OK)
 
     def retrieve(self, request, pk=None):
         """Detailed report for a specific user (trainee/employee)."""
         requester = request.user
         try:
-            target_user = CustomUser.objects.get(id=pk)
+            target_user = self._with_report_data(CustomUser.objects.all()).get(id=pk)
         except CustomUser.DoesNotExist:
             return Response({"error": "User not found"}, status=status.HTTP_404_NOT_FOUND)
 

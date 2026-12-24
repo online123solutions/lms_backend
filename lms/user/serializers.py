@@ -723,7 +723,9 @@ class TrainingReportSerializer(serializers.Serializer):
     def to_representation(self, instance):
         data = super().to_representation(instance)
         profile = None
-        if instance.get('role') == 'trainee':
+        if '_profile' in instance:
+            profile = instance['_profile']
+        elif instance.get('role') == 'trainee':
             profile = TraineeProfile.objects.filter(user_id=instance.get('user_id')).first()
         elif instance.get('role') == 'employee':
             profile = EmployeeProfile.objects.filter(user_id=instance.get('user_id')).first()
