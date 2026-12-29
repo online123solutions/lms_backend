@@ -1578,3 +1578,66 @@ class ConcernCommentCreateSerializer(serializers.ModelSerializer):
     class Meta:
         model = ConcernComment
         fields = ["message", "attachment", "internal"]
+
+class AdminTraineeSerializer(serializers.ModelSerializer):
+    """Admin view/edit of a trainee: profile fields plus the login account's email, status and password."""
+    user_id = serializers.IntegerField(source="user.id", read_only=True)
+    username = serializers.CharField(source="user.username", read_only=True)
+    email = serializers.EmailField(source="user.email")
+    is_active = serializers.BooleanField(source="user.is_active")
+    last_login = serializers.DateTimeField(source="user.last_login", read_only=True)
+    date_joined = serializers.DateTimeField(source="user.date_joined", read_only=True)
+    trainer_id = serializers.IntegerField(allow_null=True, required=False)
+    trainer_name = serializers.SerializerMethodField()
+    new_password = serializers.CharField(write_only=True, required=False, allow_blank=True, trim_whitespace=False)
+
+    class Meta:
+        model = TraineeProfile
+        fields = [
+            "id", "user_id", "username", "name", "email", "employee_id", "department", "designation",
+            "trainer_id", "trainer_name", "is_active", "last_login", "date_joined", "new_password",
+        ]
+
+    def get_trainer_name(self, obj):
+        t = obj.trainer
+        if not t:
+            return None
+        tp = getattr(t, "trainer_profile", None)
+        return (tp.name if tp and tp.name else None) or t.get_full_name() or t.username
+
+    def validate_department(self, value):
+        from .models import Department
+        if value not in {v for v, _ in Department}:
+            raise serializers.ValidationError("Unknown department.")
+        return value
+
+    def validate_trainer_id(self, value):
+        if value is not None and not CustomUser.objects.filter(id=value, trainer_profile__isnull=False).exists():
+            raise serializers.ValidationError("Selected user is not a trainer.")
+        return value
+
+    def validate_email(self, value):
+        if CustomUser.objects.filter(email__iexact=value).exclude(id=self.instance.user_id).exists():
+            raise serializers.ValidationError("A user with that email already exists.")
+        return value
+
+    def validate(self, attrs):
+        password = attrs.get("new_password")
+        if password:
+            validate_password(password, user=self.instance.user)
+        return attrs
+
+    def update(self, instance, validated_data):
+        user_data = validated_data.pop("user", {})
+        password = validated_data.pop("new_password", "")
+        user = instance.user
+        user_fields = []
+        for field, value in user_data.items():
+            setattr(user, field, value)
+            user_fields.append(field)
+        if password:
+            user.set_password(password)
+            user_fields.append("password")
+        if user_fields:
+            user.save(update_fields=user_fields)
+        return super().update(instance, validated_data)

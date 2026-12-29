@@ -14,7 +14,7 @@ from user.serializers import (
     EvaluationRemarkSerializer,TrainingReportSerializer,UserLoginActivitySerializer,QueryResponseSerializer,QuerySerializer,
     TrainerNotificationRequestSerializer,SentNotificationSerializer,ActiveUserSerializer,AdminSerializer,AdminTrainerSummaryRowSerializer,
     AdminTrainerLessonProgressSerializer,AdminCourseProgressRowSerializer,TraineeFeedbackSerializer,AdminNotificationRequestSerializer,
-    InboxNotificationSerializer,SubjectSerializer,LessonSerializer
+    InboxNotificationSerializer,SubjectSerializer,LessonSerializer,AdminTraineeSerializer
 )
 from rest_framework.generics import ListCreateAPIView,RetrieveUpdateAPIView, ListAPIView
 from drf_yasg.utils import swagger_auto_schema
@@ -1881,6 +1881,7 @@ class AdminTrainerListView(APIView):
         data = [
             {
                 "id": tp.id,
+                "user_id": tp.user_id,
                 "username": tp.user.username,
                 "name": tp.name or tp.user.username,
                 "email": tp.user.email,
@@ -1921,3 +1922,110 @@ class AdminAssignTrainerBranchesView(APIView):
             "name": trainer_profile.name,
             "assigned_departments": trainer_profile.assigned_departments,
         }, status=status.HTTP_200_OK)
+
+
+# ---------------------------------------------------------------------------
+# Trainee management (admin only)
+# ---------------------------------------------------------------------------
+
+def _is_admin(user):
+    return user.role == 'admin' or user.is_superuser
+
+
+class AdminTraineeListView(APIView):
+    """
+    GET /custom_admin/trainees/?page=&search=&department=&trainer=<user id>|none&status=active|inactive
+    All trainees with filters. Paginated when ?page= is sent.
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        if not _is_admin(request.user):
+            return Response({"error": "Admin access required."}, status=status.HTTP_403_FORBIDDEN)
+        qs = (TraineeProfile.objects
+              .select_related('user', 'trainer__trainer_profile')
+              .order_by('user__username'))
+        p = request.query_params
+        search = (p.get('search') or '').strip()
+        if search:
+            qs = qs.filter(
+                Q(name__icontains=search) | Q(user__username__icontains=search) |
+                Q(user__email__icontains=search) | Q(employee_id__icontains=search) |
+                Q(designation__icontains=search)
+            )
+        if p.get('department'):
+            qs = qs.filter(department=p['department'])
+        trainer = p.get('trainer')
+        if trainer == 'none':
+            qs = qs.filter(trainer__isnull=True)
+        elif trainer and trainer.isdigit():
+            qs = qs.filter(trainer_id=int(trainer))
+        if p.get('status') == 'active':
+            qs = qs.filter(user__is_active=True)
+        elif p.get('status') == 'inactive':
+            qs = qs.filter(user__is_active=False)
+
+        paginator = OptInPageNumberPagination()
+        page = paginator.paginate_queryset(qs, request, view=self)
+        if page is not None:
+            return paginator.get_paginated_response(AdminTraineeSerializer(page, many=True).data)
+        return Response(AdminTraineeSerializer(qs, many=True).data, status=status.HTTP_200_OK)
+
+
+class AdminTraineeDetailView(APIView):
+    """GET / PATCH /custom_admin/trainees/<pk>/ : view or edit one trainee (pk = trainee profile id)."""
+    permission_classes = [IsAuthenticated]
+
+    def _get(self, request, pk):
+        if not _is_admin(request.user):
+            raise PermissionDenied("Admin access required.")
+        return get_object_or_404(TraineeProfile.objects.select_related('user', 'trainer__trainer_profile'), pk=pk)
+
+    def get(self, request, pk):
+        return Response(AdminTraineeSerializer(self._get(request, pk)).data)
+
+    def patch(self, request, pk):
+        trainee = self._get(request, pk)
+        ser = AdminTraineeSerializer(trainee, data=request.data, partial=True)
+        ser.is_valid(raise_exception=True)
+        with transaction.atomic():
+            ser.save()
+        trainee.refresh_from_db()
+        return Response(AdminTraineeSerializer(trainee).data, status=status.HTTP_200_OK)
+
+
+# ---------------------------------------------------------------------------
+# Trainee curriculum (Subject / Lesson) for admins, by department
+# ---------------------------------------------------------------------------
+
+class AdminSubjectListView(APIView):
+    """GET /custom_admin/subjects/?department= : trainee subjects shown on the frontend, optionally for one department."""
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        if not _is_admin(request.user):
+            return Response({"error": "Admin access required."}, status=status.HTTP_403_FORBIDDEN)
+        qs = Subject.objects.filter(display_on_frontend=True).order_by('name')
+        department = (request.query_params.get('department') or '').strip()
+        if department:
+            qs = qs.filter(department__icontains=f'"{department}"')
+        return Response(SubjectSerializer(qs, many=True, context={'request': request}).data)
+
+
+class AdminSubjectLessonsView(APIView):
+    """
+    GET /custom_admin/subjects/<pk>/lessons/?department=
+    Lessons of one subject, in chapter order. With a department, only the lessons
+    trainees of that department see (same rule as the trainee lesson list).
+    """
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request, pk):
+        if not _is_admin(request.user):
+            return Response({"error": "Admin access required."}, status=status.HTTP_403_FORBIDDEN)
+        subject = get_object_or_404(Subject, pk=pk)
+        qs = Lesson.objects.filter(subject=subject, display_on_frontend=True).order_by('position', 'id')
+        department = (request.query_params.get('department') or '').strip()
+        if department:
+            qs = qs.filter(department__icontains=f'"{department}"')
+        return Response(LessonSerializer(qs, many=True, context={'request': request}).data)
