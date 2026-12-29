@@ -28,7 +28,7 @@ from .AdminView import (
     AdminMicroplannerViewSet,AdminTrainingReportView,AdminAssessmentReportView,AdminNotifyView,AdminSOPListView,
     AdminTrainerCourseProgressView,AdminTrainerOverallSummaryView,AdminLibraryListView,AdminTrainerLessonProgressListView,
     TraineeFeedbackAdminListView,AdminNotifyView,AdminLessonListCreateView,AdminLessonDetailView,AdminLessonUploadPDFView,
-    AdminTrainerListView,AdminAssignTrainerBranchesView,AdminActiveUsersView
+    AdminTrainerListView,AdminAssignTrainerBranchesView,AdminActiveUsersView,AdminTraineeListView,AdminTraineeDetailView,AdminSubjectListView,AdminSubjectLessonsView
 )
 from rest_framework.routers import DefaultRouter
 
@@ -148,6 +148,10 @@ urlpatterns = [
     path("custom_admin/feedback/", TraineeFeedbackAdminListView.as_view(), name="feedback-admin-list"),
     path('custom_admin/trainers/', AdminTrainerListView.as_view(), name='admin-trainer-list'),
     path('custom_admin/active-users/', AdminActiveUsersView.as_view(), name='admin-active-users'),
+    path('custom_admin/trainees/', AdminTraineeListView.as_view(), name='admin-trainee-list'),
+    path('custom_admin/trainees/<int:pk>/', AdminTraineeDetailView.as_view(), name='admin-trainee-detail'),
+    path('custom_admin/subjects/', AdminSubjectListView.as_view(), name='admin-subject-list'),
+    path('custom_admin/subjects/<int:pk>/lessons/', AdminSubjectLessonsView.as_view(), name='admin-subject-lessons'),
     path('custom_admin/trainers/<int:pk>/assign-branches/', AdminAssignTrainerBranchesView.as_view(), name='admin-assign-trainer-branches'),
     path('custom_admin/<str:username>', AdminDashboardView.as_view(), name='admin-dashboard'),
 ]
